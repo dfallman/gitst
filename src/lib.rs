@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod app;
 pub mod config;
+pub mod fixtures;
 pub mod git;
 pub mod leaks;
 pub mod model;

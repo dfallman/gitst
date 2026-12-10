@@ -49,6 +49,12 @@ impl Config {
     /// defaults; unknown keys and bad values keep their defaults and are
     /// named in a warning to show in the UI.
     pub fn load() -> (Config, Option<String>) {
+        let (c, warning, _) = Config::load_with_path();
+        (c, warning)
+    }
+
+    /// As `load`, with the path of the file read, if any.
+    pub fn load_with_path() -> (Config, Option<String>, Option<PathBuf>) {
         let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let platform = if cfg!(windows) {
             dirs::config_dir()
@@ -58,10 +64,11 @@ impl Config {
         let home = dirs::home_dir();
         for path in config_paths(xdg.as_deref(), home.as_deref(), platform.as_deref()) {
             if let Ok(text) = std::fs::read_to_string(&path) {
-                return Config::from_toml(&text);
+                let (c, warning) = Config::from_toml(&text);
+                return (c, warning, Some(path));
             }
         }
-        (Config::default(), None)
+        (Config::default(), None, None)
     }
 
     /// Parses a config file key by key, so that one typo does not cost the
@@ -140,6 +147,18 @@ impl Config {
 
     pub fn fetch_interval(&self) -> Duration {
         parse_duration(&self.fetch_interval).unwrap_or(Duration::from_secs(300))
+    }
+}
+
+/// Reads `path` again, as when it changes. A file that cannot be read
+/// gives the defaults and a warning naming it.
+pub fn read(path: &Path) -> (Config, Option<String>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Config::from_toml(&text),
+        Err(e) => (
+            Config::default(),
+            Some(format!("config.toml: cannot read {} ({e})", path.display())),
+        ),
     }
 }
 
@@ -285,6 +304,25 @@ mod tests {
         assert!(c.write && w.is_none());
         let (c, w) = Config::from_toml("write = \"yes\"");
         assert!(!c.write && w.unwrap().contains("write"));
+    }
+
+    #[test]
+    fn read_parses_a_given_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        std::fs::write(&p, "leak_allow = [\"tests/\"]\n").unwrap();
+        let (c, warning) = read(&p);
+        assert_eq!(c.leak_allow, vec!["tests/"]);
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn read_of_a_missing_file_warns() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, warning) = read(&d.path().join("nope.toml"));
+        assert_eq!(c, Config::default());
+        let w = warning.unwrap();
+        assert!(w.contains("config.toml"), "{w}");
     }
 
     #[test]

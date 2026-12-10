@@ -13,7 +13,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::activity::{ActivityEvent, ActivityKind, files_event};
 use crate::config::Config;
-use crate::model::{DetailData, DetailReq, DiffBlock, DiffKind, Snapshot};
+use crate::model::{DetailData, DetailReq, DiffBlock, DiffKind, Leak, Snapshot};
 use crate::ui::layout::SectionId;
 use crate::worker::{FetchStatus, UiMsg, WorkerMsg};
 use crate::write::ShownHunk;
@@ -287,6 +287,9 @@ pub struct App {
     pub snap: Option<Arc<Snapshot>>,
     pub error: Option<String>,
     pub config_warning: Option<String>,
+    /// The `leak_allow` entry `t` gives outside write mode, shown in the
+    /// prompt row until the next key.
+    pub hint: Option<String>,
     /// Warnings cleared from view, by key. A key is dropped once its
     /// warning is gone, so the warning shows again if it comes back.
     pub cleared: HashSet<String>,
@@ -372,6 +375,7 @@ impl App {
             snap: None,
             error: None,
             config_warning: None,
+            hint: None,
             cleared: HashSet::new(),
             clearable: Vec::new(),
             repo_name: None,
@@ -506,7 +510,7 @@ impl App {
             }
             UiMsg::Suspend => vec![Cmd::Suspend],
             UiMsg::Quit => vec![Cmd::Quit],
-            UiMsg::Wake => Vec::new(),
+            UiMsg::Wake | UiMsg::ConfigChanged => Vec::new(),
             UiMsg::Write(op, result) => self.write_done(&op, result),
         }
     }
@@ -684,6 +688,9 @@ impl App {
     }
 
     fn key(&mut self, k: KeyEvent) -> Vec<Cmd> {
+        if self.hint.take().is_some() {
+            self.redraw = true;
+        }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
             // Raw mode turns these keys into input instead of signals.
             match k.code {
@@ -797,7 +804,41 @@ impl App {
         Vec::new()
     }
 
+    /// The finding on the selected row of the possible-secrets view: its
+    /// rows are the findings in `sorted_leaks` order, one per selectable row.
+    pub fn selected_leak(&self) -> Option<Leak> {
+        let view = self.stack.last()?;
+        if view.target != Target::Leaks {
+            return None;
+        }
+        let row = view.selected?;
+        // A refresh can leave the selection on a line that is no finding.
+        self.detail_targets.get(row)?.as_ref()?;
+        let nth = self.detail_targets.get(..=row)?.iter().flatten().count();
+        let snap = self.snap.as_ref()?;
+        crate::ui::detail::sorted_leaks(snap)
+            .get(nth.checked_sub(1)?)
+            .map(|l| (*l).clone())
+    }
+
+    /// `t` in the possible-secrets view: outside write mode, the
+    /// `leak_allow` entry that hides the selected finding's path.
+    fn fixture_key(&mut self) -> Vec<Cmd> {
+        let Some(leak) = self.selected_leak() else {
+            return Vec::new();
+        };
+        if !self.write.enabled {
+            self.hint = Some(crate::leaks::allow_entry(&leak.path));
+            self.redraw = true;
+            return Vec::new();
+        }
+        self.mark_fixture(leak)
+    }
+
     fn detail_key(&mut self, code: KeyCode) -> Vec<Cmd> {
+        if code == KeyCode::Char('t') {
+            return self.fixture_key();
+        }
         let selectable: Vec<usize> = (0..self.detail_targets.len())
             .filter(|i| self.detail_targets[*i].is_some())
             .collect();
@@ -1519,6 +1560,7 @@ mod tests {
             path: ".env".into(),
             line: None,
             snippet: None,
+            fingerprint: None,
             source: crate::model::LeakSource::Untracked,
         };
         a.handle(UiMsg::Snapshot {
@@ -1545,6 +1587,58 @@ mod tests {
         assert_eq!(a.stack[0].target, Target::Leaks);
         a.handle(ch('s'));
         assert_eq!(a.stack.len(), 1, "not opened twice");
+    }
+
+    /// The leaks view as draw lays it out for `with_leak`: advice lines,
+    /// a blank line and a group rule, then the one finding.
+    fn leak_rows(a: &mut App) {
+        a.detail_targets = vec![None, None, None, None, None, None];
+        a.detail_targets.push(Some(Target::File(".env".into())));
+    }
+
+    #[test]
+    fn t_in_read_only_mode_shows_the_allow_entry_and_writes_nothing() {
+        let mut a = app();
+        with_leak(&mut a);
+        a.handle(ch('s'));
+        leak_rows(&mut a);
+        a.handle(ch('j'));
+        let cmds = a.handle(ch('t'));
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, Cmd::Worker(WorkerMsg::Write(_)))),
+            "read-only writes nothing"
+        );
+        assert_eq!(a.hint.as_deref(), Some("\"/.env\""));
+        a.handle(ch('k'));
+        assert_eq!(a.hint, None, "the next key clears it");
+    }
+
+    #[test]
+    fn t_on_a_row_that_is_no_finding_does_nothing() {
+        let mut a = app();
+        with_leak(&mut a);
+        a.handle(ch('s'));
+        leak_rows(&mut a);
+        a.handle(ch('j'));
+        // A refresh laid the view out again: the selection now sits on a
+        // line that is no finding.
+        a.detail_targets.push(None);
+        a.stack.last_mut().unwrap().selected = Some(7);
+        assert_eq!(a.selected_leak(), None);
+        a.handle(ch('t'));
+        assert_eq!(a.hint, None);
+    }
+
+    #[test]
+    fn t_with_nothing_selected_does_nothing() {
+        let mut a = app();
+        with_leak(&mut a);
+        a.handle(ch('s'));
+        leak_rows(&mut a);
+        assert!(a.handle(ch('t')).is_empty());
+        assert_eq!(a.hint, None);
     }
 
     #[test]

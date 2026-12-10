@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Test fixtures. In the possible-secrets view (`s`), `t` marks the selected
+  finding as a test fixture. In write mode, after a `y`, Gitst adds it to
+  `.gitst-fixtures` at the root of the repository: a token by its SHA-256,
+  never its value, so that fake key is hidden in every file and commit,
+  pushed or not; a file found by its name, by its path. Commit the file to
+  share the marks.
+- Outside write mode, `t` writes nothing and shows the `leak_allow` entry
+  for the finding's file, to paste into `config.toml`.
+- `leak_scan` and `leak_allow` reload when `config.toml` changes, so a new
+  `leak_allow` entry applies without a restart.
+
 ## 0.2.1 (2026-11-23)
 
 ### Fixed

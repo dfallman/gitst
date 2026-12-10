@@ -193,6 +193,9 @@ pub struct Leak {
     pub path: String,
     pub line: Option<u32>,
     pub snippet: Option<String>,
+    /// SHA-256 of the matched token, for content findings; `None` for
+    /// filename findings and private keys, which are marked by path.
+    pub fingerprint: Option<String>,
     pub source: LeakSource,
 }
 

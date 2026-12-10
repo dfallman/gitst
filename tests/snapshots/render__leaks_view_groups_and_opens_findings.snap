@@ -1,13 +1,14 @@
 ---
 source: tests/render.rs
+assertion_line: 1156
 expression: out
 ---
  ‹ back  3 possible secrets            ↻ 2m 
  ⚠ 3 possible secrets · 1 in unpushed commit
  Not pushed yet: amend or remove            
  it before you push.                        
- False alarm? Add gitst:allow to            
- the line, or a leak_allow glob.            
+ False alarm? t shows the leak_allow        
+ entry, or add gitst:allow.                 
                                             
 ── Untracked ───────────────────────────────
  .env                             .env file 

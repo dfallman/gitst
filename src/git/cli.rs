@@ -122,14 +122,18 @@ impl CliBackend {
 
     /// A fresh secret scan of what is staged now.
     pub fn scan_staged(&self) -> (Vec<Leak>, Coverage) {
-        self.leaks
-            .staged_now(&|args| self.git_capped(args, MAX_PATCH))
+        let (found, coverage) = self
+            .leaks
+            .staged_now(&|args| self.git_capped(args, MAX_PATCH));
+        (self.leaks.filter(&self.repo.root, found), coverage)
     }
 
     /// A fresh secret scan of exactly these commits, newest first.
     pub fn scan_range(&self, oids: &[String]) -> (Vec<Leak>, Coverage) {
-        self.leaks
-            .range(&|args| self.git_capped(args, MAX_PATCH), oids)
+        let (found, coverage) = self
+            .leaks
+            .range(&|args| self.git_capped(args, MAX_PATCH), oids);
+        (self.leaks.filter(&self.repo.root, found), coverage)
     }
 
     fn guard(&self) -> Arc<Guard> {
@@ -1039,6 +1043,7 @@ impl GitBackend for CliBackend {
 
         let index_lock_age =
             mtime(&self.repo.git_dir.join("index.lock")).map(|t| t.elapsed().unwrap_or_default());
+        let leaks = self.leaks.filter(&self.repo.root, leaks);
 
         Ok(Snapshot {
             head,
@@ -1204,6 +1209,10 @@ impl GitBackend for CliBackend {
 
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn set_leak_scan(&self, cfg: LeakScanConfig) {
+        self.leaks.set_config(cfg);
     }
 }
 

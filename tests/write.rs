@@ -1508,3 +1508,61 @@ fn criss_cross_lists_as_many_commits_as_it_counts() {
     assert_eq!(browse.commit_total, plan.count);
     assert_eq!(browse.commits, o.commits);
 }
+
+fn fixture_leak() -> gitst::model::Leak {
+    gitst::model::Leak {
+        rule: "aws-access-key",
+        label: "AWS access key",
+        path: "tests/f.txt".into(),
+        line: Some(1),
+        snippet: Some("AKIA••••8KWD".into()),
+        fingerprint: Some("a".repeat(64)),
+        source: gitst::model::LeakSource::Untracked,
+    }
+}
+
+#[test]
+fn mark_fixture_appends_and_reports() {
+    let r = writable();
+    r.commit_file("a.txt", "one\n", "first");
+    let leak = fixture_leak();
+    let op = WriteOp::MarkFixture { leak: leak.clone() };
+    assert_eq!(
+        run(&r, op.clone()).unwrap(),
+        WriteOutcome::Done {
+            summary: "marked as test fixture".into(),
+            warning: None
+        }
+    );
+    let text = std::fs::read_to_string(r.path().join(".gitst-fixtures")).unwrap();
+    assert!(
+        text.ends_with(&format!("{}\n", gitst::fixtures::line(&leak))),
+        "{text}"
+    );
+    assert_eq!(
+        run(&r, op).unwrap(),
+        WriteOutcome::Done {
+            summary: "already marked".into(),
+            warning: None
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mark_fixture_refuses_a_symlink() {
+    let r = writable();
+    r.commit_file("a.txt", "one\n", "first");
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join("t"), r.path().join(".gitst-fixtures"))
+        .unwrap();
+    let err = run(
+        &r,
+        WriteOp::MarkFixture {
+            leak: fixture_leak(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.summary, ".gitst-fixtures is a symlink, not written");
+    assert!(!elsewhere.path().join("t").exists());
+}

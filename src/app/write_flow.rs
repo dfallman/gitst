@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
 use super::{Action, App, Cmd, DetailView, NavItem, Target, hunks};
-use crate::model::{Change, DetailData, DetailReq, DiffKind, Head, Snapshot};
+use crate::model::{Change, DetailData, DetailReq, DiffKind, Head, Leak, Snapshot};
 use crate::prompt::{Edit, LineInput};
 use crate::ui::layout::SectionId;
 use crate::worker::WorkerMsg;
@@ -129,6 +129,15 @@ enum Pending {
     Confirms(Vec<(String, bool)>),
 }
 
+/// The confirm before `leak` is marked: the masked snippet where there is
+/// one, else what kind of file it is.
+pub(super) fn mark_question(leak: &Leak) -> String {
+    match &leak.snippet {
+        Some(s) => format!("Mark {s} in {} as a test fixture?", leak.path),
+        None => format!("Mark {} ({}) as a test fixture?", leak.path, leak.label),
+    }
+}
+
 /// The verb an op runs under, or `None` for staging.
 fn verb(op: &WriteOp) -> Option<Verb> {
     match op {
@@ -136,6 +145,7 @@ fn verb(op: &WriteOp) -> Option<Verb> {
         WriteOp::PreparePush | WriteOp::Push(_) => Some(Verb::Push),
         WriteOp::Pull => Some(Verb::Pull),
         WriteOp::Stash { .. } => Some(Verb::Stash),
+        WriteOp::MarkFixture { .. } => None,
         WriteOp::StashPop { .. } | WriteOp::StashApply { .. } | WriteOp::StashDrop { .. } => {
             Some(Verb::StashAction)
         }
@@ -494,6 +504,15 @@ impl App {
             on_yes,
         });
         Vec::new()
+    }
+
+    /// `t` in the possible-secrets view, in write mode: asks, `y` only,
+    /// before `leak` is marked as a test fixture.
+    pub(super) fn mark_fixture(&mut self, leak: Leak) -> Vec<Cmd> {
+        if self.write.busy {
+            return Vec::new();
+        }
+        self.ask(mark_question(&leak), true, WriteOp::MarkFixture { leak })
     }
 
     /// Asks each of `steps` in turn, then sends `op`.
@@ -1164,6 +1183,7 @@ mod tests {
             path: path.into(),
             line: Some(1),
             snippet: None,
+            fingerprint: None,
             source: LeakSource::Staged,
         }
     }
@@ -1190,6 +1210,67 @@ mod tests {
             creates_branch: true,
             ..plan()
         }
+    }
+
+    /// A snapshot with one finding, the leaks view open on it, and its row
+    /// selected, as draw would lay it out.
+    fn leaks_open(found: Leak) -> App {
+        let mut a = wapp(Snapshot {
+            leaks: vec![found],
+            ..snap()
+        });
+        a.handle(ch('s'));
+        a.detail_targets = vec![None; 6];
+        a.detail_targets.push(Some(Target::File("x".into())));
+        a.handle(ch('j'));
+        a
+    }
+
+    #[test]
+    fn t_in_write_mode_asks_y_only_then_sends_mark_fixture() {
+        let found = Leak {
+            snippet: Some("AKIA••••8KWD".into()),
+            fingerprint: Some("f".repeat(64)),
+            ..leak("tests/f.txt")
+        };
+        let mut a = leaks_open(found.clone());
+        assert!(a.handle(ch('t')).is_empty());
+        assert_eq!(
+            a.write.prompt,
+            Some(Prompt::Confirm {
+                question: "Mark AKIA••••8KWD in tests/f.txt as a test fixture?".into(),
+                y_only: true,
+                on_yes: WriteOp::MarkFixture {
+                    leak: found.clone()
+                },
+            })
+        );
+        assert!(
+            a.handle(key(KeyCode::Enter)).is_empty(),
+            "Enter doesn't accept"
+        );
+        let mut a = leaks_open(found.clone());
+        a.handle(ch('t'));
+        let cmds = a.handle(ch('y'));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            Cmd::Worker(WorkerMsg::Write(op)) if **op == WriteOp::MarkFixture { leak: found.clone() }
+        )));
+        assert_eq!(a.hint, None, "write mode gives no leak_allow hint");
+    }
+
+    #[test]
+    fn mark_question_for_a_filename_finding() {
+        let found = Leak {
+            rule: "ssh-private-key",
+            label: "SSH private key",
+            line: None,
+            ..leak("tests/id_ed25519")
+        };
+        assert_eq!(
+            mark_question(&found),
+            "Mark tests/id_ed25519 (SSH private key) as a test fixture?"
+        );
     }
 
     #[test]

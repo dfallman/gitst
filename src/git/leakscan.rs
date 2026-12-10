@@ -3,12 +3,14 @@
 //! changes, so each is scanned once and its findings kept by oid.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError, RwLock};
 
 use ignore::gitignore::Gitignore;
 
 use super::GitError;
 use super::parse::{self, AddedFile};
+use crate::fixtures;
 use crate::leaks::{self, Hit};
 use crate::model::{Change, Counts, Leak, LeakSource, ReflogEntry};
 use crate::write::Coverage;
@@ -99,31 +101,54 @@ struct Cache {
 }
 
 pub struct LeakScanner {
-    cfg: LeakScanConfig,
+    /// Swapped whole when `config.toml` changes.
+    cfg: RwLock<LeakScanConfig>,
     cache: Mutex<Cache>,
 }
 
 impl LeakScanner {
     pub fn new(cfg: LeakScanConfig) -> Self {
         LeakScanner {
-            cfg,
+            cfg: RwLock::new(cfg),
             cache: Mutex::default(),
         }
     }
 
+    /// Replaces `leak_scan` and `leak_allow`. Findings already cached are
+    /// kept: `filter` applies the new `leak_allow` to them.
+    pub fn set_config(&self, cfg: LeakScanConfig) {
+        *self.cfg.write().unwrap_or_else(PoisonError::into_inner) = cfg;
+    }
+
     pub fn enabled(&self) -> bool {
-        self.cfg.enabled
+        self.cfg
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .enabled
     }
 
     fn allowed(&self, path: &str) -> bool {
-        leaks::is_allowed(&self.cfg.allow, path)
+        let cfg = self.cfg.read().unwrap_or_else(PoisonError::into_inner);
+        leaks::is_allowed(&cfg.allow, path)
+    }
+
+    /// What is reported of `leaks`: not `.gitst-fixtures` itself, nor
+    /// paths `leak_allow` covers, nor what `.gitst-fixtures` in the work
+    /// tree at `root` marks. Applied to output, never to the cache, so a
+    /// changed setting reaches findings already scanned.
+    pub fn filter(&self, root: &Path, leaks: Vec<Leak>) -> Vec<Leak> {
+        if leaks.is_empty() {
+            return leaks;
+        }
+        let marks = fixtures::Fixtures::read(root);
+        leaks
+            .into_iter()
+            .filter(|l| l.path != fixtures::FILE && !self.allowed(&l.path) && !marks.hides(l))
+            .collect()
     }
 
     /// Content findings in an untracked file's text.
     pub fn untracked_file(&self, path: &str, text: &str) -> Vec<Leak> {
-        if self.allowed(path) {
-            return Vec::new();
-        }
         let lines = text.lines().zip(1..).map(|(l, n)| (n, l));
         leaks::scan_lines(lines)
             .into_iter()
@@ -151,15 +176,14 @@ impl LeakScanner {
             } else {
                 continue;
             };
-            if let Some((rule, label)) = leaks::check_path(&c.path)
-                && !self.allowed(&c.path)
-            {
+            if let Some((rule, label)) = leaks::check_path(&c.path) {
                 out.push(Leak {
                     rule,
                     label,
                     path: c.path.clone(),
                     line: None,
                     snippet: None,
+                    fingerprint: None,
                     source,
                 });
             }
@@ -535,9 +559,6 @@ impl LeakScanner {
     fn scan_files(&self, files: Vec<AddedFile>, source: &LeakSource, filenames: bool) -> Vec<Leak> {
         let mut out = Vec::new();
         for f in files {
-            if self.allowed(&f.path) {
-                continue;
-            }
             if filenames
                 && f.new_file
                 && let Some((rule, label)) = leaks::check_path(&f.path)
@@ -548,6 +569,7 @@ impl LeakScanner {
                     path: f.path.clone(),
                     line: None,
                     snippet: None,
+                    fingerprint: None,
                     source: source.clone(),
                 });
             }
@@ -569,6 +591,7 @@ fn from_hit(path: &str, source: &LeakSource, h: Hit) -> Leak {
         path: path.to_string(),
         line: Some(h.line),
         snippet: Some(h.snippet),
+        fingerprint: h.fingerprint,
         source: source.clone(),
     }
 }
@@ -710,6 +733,86 @@ mod tests {
             (vec![], Coverage::Off)
         );
         assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn allow_applies_at_output_so_a_reload_reaches_cached_commits() {
+        let root = tempfile::tempdir().unwrap();
+        let fake = Fake::with(&[("c1", patch("c1", "tests/f.txt", &key()))]);
+        let s = LeakScanner::new(LeakScanConfig::default());
+        let run = |a: &[&str]| fake.run(a);
+        let list = oids(&["c1"]);
+        let shown = || s.filter(root.path(), s.commits(&run, Some(&list), &mut Vec::new()));
+        assert_eq!(shown().len(), 1);
+        s.set_config(LeakScanConfig {
+            enabled: true,
+            allow: leaks::allow_matcher(root.path(), &["tests/".into()]),
+        });
+        assert!(shown().is_empty());
+        s.set_config(LeakScanConfig::default());
+        assert_eq!(shown().len(), 1);
+        // Read once: the reloads reached the cached findings.
+        assert_eq!(fake.calls_to("log").len(), 1);
+    }
+
+    #[test]
+    fn allow_set_at_start_still_lets_a_reload_show_cached_commits() {
+        let root = tempfile::tempdir().unwrap();
+        let fake = Fake::with(&[("c1", patch("c1", "tests/f.txt", &key()))]);
+        let s = LeakScanner::new(LeakScanConfig {
+            enabled: true,
+            allow: leaks::allow_matcher(root.path(), &["tests/".into()]),
+        });
+        let run = |a: &[&str]| fake.run(a);
+        let list = oids(&["c1"]);
+        let shown = || s.filter(root.path(), s.commits(&run, Some(&list), &mut Vec::new()));
+        assert!(shown().is_empty());
+        s.set_config(LeakScanConfig::default());
+        assert_eq!(shown().len(), 1);
+    }
+
+    #[test]
+    fn fixture_mark_hides_same_value_everywhere() {
+        let root = tempfile::tempdir().unwrap();
+        let fake = Fake::with(&[("c1", patch("c1", "deploy.txt", &key()))]);
+        let s = LeakScanner::new(LeakScanConfig::default());
+        let run = |a: &[&str]| fake.run(a);
+        let list = oids(&["c1"]);
+        let all = || {
+            let mut v = s.untracked_file("tests/a.txt", &format!("k = {}", key()));
+            v.extend(s.commits(&run, Some(&list), &mut Vec::new()));
+            s.filter(root.path(), v)
+        };
+        assert_eq!(all().len(), 2);
+        let file = root.path().join(crate::fixtures::FILE);
+        std::fs::write(&file, format!("sha256:{}\n", leaks::fingerprint(&key()))).unwrap();
+        assert!(all().is_empty());
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(all().len(), 2);
+    }
+
+    #[test]
+    fn marking_one_private_key_leaves_other_keys_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let s = LeakScanner::new(LeakScanConfig::default());
+        let header = format!("-----BEGIN OPENSSH {}-----", "PRIVATE KEY");
+        let test_key = s.untracked_file("tests/key.pem", &header);
+        assert_eq!(test_key.len(), 1);
+        crate::fixtures::append(root.path(), &test_key[0]).unwrap();
+        assert!(s.filter(root.path(), test_key).is_empty());
+        let real_key = s.untracked_file("deploy/key.pem", &header);
+        assert_eq!(s.filter(root.path(), real_key).len(), 1);
+    }
+
+    #[test]
+    fn fixtures_file_is_never_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let s = LeakScanner::new(LeakScanConfig::default());
+        let header = format!("-----BEGIN RSA {}-----", "PRIVATE KEY");
+        let text = format!("path:k  # private-key {header} k\n");
+        let found = s.untracked_file(crate::fixtures::FILE, &text);
+        assert_eq!(found.len(), 1, "the rule does match the comment");
+        assert!(s.filter(root.path(), found).is_empty());
     }
 
     #[test]
@@ -1036,27 +1139,26 @@ mod tests {
 
     #[test]
     fn allow_list_covers_every_source() {
+        let root = std::path::Path::new("/r");
         let cfg = LeakScanConfig {
             enabled: true,
-            allow: leaks::allow_matcher(std::path::Path::new("/r"), &["fixtures/".into()]),
+            allow: leaks::allow_matcher(root, &["fixtures/".into()]),
         };
         let s = LeakScanner::new(cfg);
         let fake = Fake::with(&[("c1", patch("c1", "fixtures/.env", &key()))]);
         let run = |a: &[&str]| fake.run(a);
+        let shown = |v: Vec<Leak>| s.filter(root, v);
+        assert!(shown(s.commits(&run, Some(&oids(&["c1"])), &mut Vec::new())).is_empty());
+        assert!(shown(s.untracked_file("fixtures/k.txt", &key())).is_empty());
         assert!(
-            s.commits(&run, Some(&oids(&["c1"])), &mut Vec::new())
-                .is_empty()
-        );
-        assert!(s.untracked_file("fixtures/k.txt", &key()).is_empty());
-        assert!(
-            s.worktree(
+            shown(s.worktree(
                 &run,
                 &[change("fixtures/.env", '?', '?')],
                 false,
                 &mut Vec::new()
-            )
+            ))
             .is_empty()
         );
-        assert_eq!(s.untracked_file("k.txt", &key()).len(), 1);
+        assert_eq!(shown(s.untracked_file("k.txt", &key())).len(), 1);
     }
 }

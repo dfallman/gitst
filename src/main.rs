@@ -62,7 +62,7 @@ fn main() -> Result<()> {
         Some(p) => p,
         None => std::env::current_dir().context("current directory")?,
     };
-    let (cfg, warning) = Config::load();
+    let (cfg, warning, cfg_path) = Config::load_with_path();
     let mut interval = cli.interval.unwrap_or_else(|| cfg.fetch_interval());
     if cli.no_fetch {
         interval = Duration::ZERO;
@@ -86,9 +86,12 @@ fn main() -> Result<()> {
     let result = run(
         &mut terminal,
         &path,
-        &cfg,
+        Loaded {
+            cfg: &cfg,
+            path: cfg_path.as_deref(),
+            warning,
+        },
         interval,
-        warning,
         &theme,
         cli.write,
     );
@@ -98,15 +101,26 @@ fn main() -> Result<()> {
     result
 }
 
+/// The config read at startup, the file it came from, and its warning.
+struct Loaded<'a> {
+    cfg: &'a Config,
+    path: Option<&'a Path>,
+    warning: Option<String>,
+}
+
 fn run(
     terminal: &mut DefaultTerminal,
     path: &Path,
-    cfg: &Config,
+    loaded: Loaded<'_>,
     interval: Duration,
-    warning: Option<String>,
     theme: &Theme,
     write: bool,
 ) -> Result<()> {
+    let Loaded {
+        cfg,
+        path: cfg_path,
+        warning,
+    } = loaded;
     let (ui_tx, ui_rx) = mpsc::channel();
     forward_signals(ui_tx.clone())?;
     let input_tx = ui_tx.clone();
@@ -155,8 +169,15 @@ fn run(
         numstat_max_files: cfg.numstat_max_files,
         commits: COMMITS,
     };
+    // Watching config.toml, to apply `leak_scan` and `leak_allow` when
+    // they change.
+    let mut leak_keys = (cfg.leak_scan, cfg.leak_allow.clone());
+    let _cfg_watch = cfg_path.and_then(|p| {
+        let tx = ui_tx.clone();
+        watch::spawn_dir(p.parent()?, move || tx.send(UiMsg::ConfigChanged).is_ok()).ok()
+    });
     let worker = worker::spawn(
-        backend,
+        backend.clone(),
         WorkerConfig {
             opts,
             interval,
@@ -174,6 +195,8 @@ fn run(
     );
     app.write.enabled |= write;
     app.config_warning = warning;
+    // Kept apart, to be added again when config.toml is read anew.
+    let mut watch_note = None;
     app.repo_name = repo
         .root
         .file_name()
@@ -184,6 +207,7 @@ fn run(
         Err(e) => {
             // Added to a config warning, not put in its place.
             let watch = format!("file watching failed ({e}); polling");
+            watch_note = Some(watch.clone());
             app.config_warning = Some(match app.config_warning.take() {
                 Some(w) => format!("{w} · {watch}"),
                 None => watch,
@@ -227,6 +251,24 @@ fn run(
             .into_iter()
             .chain(std::iter::from_fn(|| ui_rx.try_recv().ok()))
         {
+            if let (UiMsg::ConfigChanged, Some(p)) = (&msg, cfg_path) {
+                let (fresh, warning) = gitst::config::read(p);
+                let keys = (fresh.leak_scan, fresh.leak_allow);
+                if keys != leak_keys {
+                    backend.set_leak_scan(LeakScanConfig {
+                        enabled: keys.0,
+                        allow: gitst::leaks::allow_matcher(&repo.root, &keys.1),
+                    });
+                    leak_keys = keys;
+                    let _ = worker.send(WorkerMsg::Refresh);
+                }
+                app.config_warning = match (warning, &watch_note) {
+                    (Some(w), Some(n)) => Some(format!("{w} · {n}")),
+                    (w, n) => w.or_else(|| n.clone()),
+                };
+                app.redraw = true;
+                continue;
+            }
             for cmd in app.handle(msg) {
                 match cmd {
                     Cmd::Quit => quit = true,

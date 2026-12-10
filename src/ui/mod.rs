@@ -56,7 +56,7 @@ pub fn draw(f: &mut Frame, app: &mut App, theme: &Theme) {
         // No header to hang the menu from.
         app.close_menu();
         draw_tiny(f, area, &snap, theme);
-        if app.write.enabled && write::prompt_row_active(app) {
+        if write::prompt_row_shown(app) {
             header_overlay(f, app, theme, Rect::new(area.x, area.y, area.width, 1));
         }
         if app.help {
@@ -86,13 +86,13 @@ pub fn draw(f: &mut Frame, app: &mut App, theme: &Theme) {
     y += 1;
     left -= 1;
     // With no row below to spare, a prompt or result takes the header's.
-    let overlay = app.write.enabled && write::prompt_row_active(app) && left < 2;
+    let overlay = write::prompt_row_shown(app) && left < 2;
     if overlay {
         header_overlay(f, app, theme, Rect::new(area.x, area.y, area.width, 1));
     }
     // A prompt, confirm, or result takes the row under the header, in
     // place of the info line, where it can't be missed.
-    let prompt_row = app.write.enabled && write::prompt_row_active(app) && !overlay;
+    let prompt_row = write::prompt_row_shown(app) && !overlay;
     if prompt_row {
         write::prompt_row(f, app, theme, Rect::new(area.x, y, area.width, 1));
         y += 1;
@@ -777,6 +777,7 @@ mod tests {
             path: path.into(),
             line: None,
             snippet: None,
+            fingerprint: None,
             source,
         }
     }

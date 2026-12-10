@@ -549,14 +549,21 @@ fn leak_lines(app: &App, theme: &Theme, w: usize) -> Vec<DetailLine> {
     for text in advice {
         out.push((Line::from(Span::styled(*text, style)), None));
     }
-    for text in [
-        " False alarm? Add gitst:allow to",
-        " the line, or a leak_allow glob.",
-    ] {
+    let false_alarm = if app.write.enabled {
+        [
+            " Test fixture? t marks it.",
+            " Or add gitst:allow to the line.",
+        ]
+    } else {
+        [
+            " False alarm? t shows the leak_allow",
+            " entry, or add gitst:allow.",
+        ]
+    };
+    for text in false_alarm {
         out.push((Line::from(Span::styled(text, theme.dim)), None));
     }
-    let mut leaks: Vec<&Leak> = snap.leaks.iter().collect();
-    leaks.sort_by_key(|l| group_rank(&l.source));
+    let leaks = sorted_leaks(snap);
     let row_w = w.saturating_sub(2);
     let mut group = String::new();
     for l in leaks {
@@ -596,6 +603,14 @@ fn leak_lines(app: &App, theme: &Theme, w: usize) -> Vec<DetailLine> {
         out.push((line, Some(target)));
     }
     out
+}
+
+/// The findings in the order the possible-secrets view lists them, one
+/// selectable row each.
+pub fn sorted_leaks(snap: &Snapshot) -> Vec<&Leak> {
+    let mut leaks: Vec<&Leak> = snap.leaks.iter().collect();
+    leaks.sort_by_key(|l| group_rank(&l.source));
+    leaks
 }
 
 /// Pushed first: those need a key rotated.
@@ -660,6 +675,7 @@ const DETAIL_HELP: &[(&str, &str)] = &[
     ("] [", "next / prev hunk"),
     ("r", "outgoing commits"),
     ("s", "possible secrets"),
+    ("t", "mark test fixture"),
     ("c", "clear warnings"),
     ("f", "fetch now"),
     ("?", "close help"),

@@ -81,9 +81,32 @@ It shows what it finds in a red band under the header. Click the band, or press
 finding in a commit that reaches a remote stays listed, as pushed, until Gitst
 quits, so that you know which key to rotate.
 
-Gitst only warns. It never blocks a commit or a push and never changes a file,
-and it checks everything offline. To silence a false alarm, add `gitst:allow`
-(or `gitleaks:allow`) to the line, or list paths in `leak_allow`.
+Gitst only warns. It never blocks a commit or a push, and it never changes a
+file, except `.gitst-fixtures` when you mark a test fixture in write mode. It
+checks everything offline. To silence a false alarm, add `gitst:allow` (or
+`gitleaks:allow`) to the line, list paths in `leak_allow`, or mark the finding
+as a test fixture.
+
+Fake keys that tests need can be marked as test fixtures. Select a finding in
+the possible-secrets view (`s`) and press `t`:
+
+- In write mode, Gitst asks first (`y`), then adds the finding to
+  `.gitst-fixtures` at the root of the repository. A token is marked by its
+  SHA-256, never by its value, so the same fake key is hidden in any file,
+  at any line, and in any commit, pushed or not. A real key next to it still
+  warns. A file found by its name, such as a test `.env` or SSH key, is
+  marked by its path, and so is a private key in a file's content: the scan
+  sees only its `BEGIN … PRIVATE KEY` line, which every key of its kind
+  shares, so a mark by value would hide them all. Commit `.gitst-fixtures` so that every clone knows the
+  marks, and delete a line to unmark one.
+- Outside write mode, Gitst writes nothing. `t` shows the `leak_allow` entry
+  that covers that file, ready to paste into `config.toml`.
+
+```text
+# Test fixtures: possible secrets gitst never reports. One per line.
+sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  # aws-access-key AKIA••••8KWD tests/creds.txt
+path:tests/fixtures/id_ed25519  # ssh-private-key
+```
 
 What it does not see: files over 1 MiB and binary files are not read. An edit to
 a file that is already tracked is checked by what it adds, not by its name, so a
@@ -119,6 +142,7 @@ warning says so, and the last findings stay.
 | `f` | fetch now | fetch now |
 | `r` | outgoing commits and files | outgoing commits and files |
 | `s` | possible secrets | possible secrets |
+| `t` | | in possible secrets: mark a test fixture (see [Secret warnings](#secret-warnings)) |
 | `c` | clear warnings | clear warnings |
 | `?` | help | help |
 | `q` / `Ctrl-C` | quit | quit |
@@ -235,10 +259,14 @@ icons = "none"                      # "nerd" for Nerd Font icons
 pulse_seconds = 10                  # how long a changed file stays marked; 0: never
 max_changes = 1000                  # most changed files to list
 numstat_max_files = 500             # skip +/− counts above this many changes
-leak_scan = true                    # warn about possible secrets
-leak_allow = []                     # paths never warned about (.gitignore syntax)
+leak_scan = true                    # warn about possible secrets (reloads live)
+leak_allow = []                     # paths never warned about (.gitignore syntax; reloads live)
 write = false                       # allow commit, push, pull, stash, and staging
 ```
+
+Gitst reads `leak_scan` and `leak_allow` again whenever the config file
+changes, so a pasted `leak_allow` entry applies without a restart. That needs
+the file to exist when Gitst starts. The other keys apply at startup.
 
 Section names for `collapsed` are `changes`, `activity`, `commits`, `branches`,
 and `stashes`. Unknown keys, unknown section names, and invalid values are named

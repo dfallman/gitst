@@ -199,6 +199,9 @@ pub trait GitBackend: Send + Sync {
     /// Stops any git command running for a snapshot or detail, and fails
     /// every later one, for a quit.
     fn stop(&self) {}
+    /// Replaces the secret scan's `leak_scan` and `leak_allow`, as read
+    /// again from `config.toml`.
+    fn set_leak_scan(&self, _cfg: leakscan::LeakScanConfig) {}
 }
 
 #[cfg(test)]

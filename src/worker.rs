@@ -60,6 +60,8 @@ pub enum UiMsg {
     Quit,
     /// Something outside changed; look again.
     Wake,
+    /// `config.toml` changed: its leak keys are read again.
+    ConfigChanged,
 }
 
 #[derive(Clone, Copy, Debug)]

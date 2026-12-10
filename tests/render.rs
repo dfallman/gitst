@@ -181,6 +181,7 @@ fn leak(
         path: path.into(),
         line,
         snippet: snippet.map(Into::into),
+        fingerprint: None,
         source,
     }
 }

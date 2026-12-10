@@ -51,6 +51,10 @@ pub enum WriteOp {
         index: usize,
         oid: String,
     },
+    /// Appends a finding to `.gitst-fixtures`; no git.
+    MarkFixture {
+        leak: Leak,
+    },
 }
 
 /// A hunk as the detail view shows it, used to find it again in a fresh diff.

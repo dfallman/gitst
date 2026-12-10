@@ -8,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
-use super::fmt::{truncate_right, width};
+use super::fmt::{truncate_left, truncate_right, width};
 use super::line_lr;
 use super::theme::Theme;
 use crate::app::{Action, App, InputPurpose, Prompt, Target, WriteAction, staged_only};
@@ -268,6 +268,24 @@ pub(super) fn prompt_row_active(app: &App) -> bool {
     app.write.prompt.is_some() || app.write.quitting || app.write.live_result().is_some()
 }
 
+/// The prompt row for a `leak_allow` entry: the label gives way first, so
+/// the entry stays whole for as long as it fits, and keeps its end past that.
+fn allow_hint_text(entry: &str, w: usize) -> String {
+    for label in [" Add to leak_allow in config.toml: ", " leak_allow: ", " "] {
+        let text = format!("{label}{entry}");
+        if width(&text) <= w {
+            return text;
+        }
+    }
+    format!(" {}", truncate_left(entry, w.saturating_sub(1)))
+}
+
+/// Whether the prompt row is drawn: in write mode when it has something
+/// to say, and in any mode while a hint is up.
+pub(super) fn prompt_row_shown(app: &App) -> bool {
+    (app.write.enabled && prompt_row_active(app)) || app.hint.is_some()
+}
+
 /// Draws the prompt row into `r`, which is one row, and records it.
 pub(super) fn prompt_row(f: &mut Frame, app: &mut App, theme: &Theme, r: Rect) {
     let w = r.width as usize;
@@ -326,9 +344,32 @@ pub(super) fn prompt_row(f: &mut Frame, app: &mut App, theme: &Theme, r: Rect) {
             Some(v) => format!(" finishing {}…", verb_word(v)),
             None => " finishing…".to_string(),
         }
+    } else if let Some(entry) = &app.hint {
+        allow_hint_text(entry, w)
     } else {
         format!(" {}", app.write.live_result().unwrap_or_default())
     };
     let line = Line::from(Span::raw(truncate_right(&text, w)));
     f.render_widget(Paragraph::new(line).style(theme.prompt), r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allow_hint_keeps_the_entry_whole_as_the_row_narrows() {
+        let entry = "\"/tests/fixtures/creds.txt\"";
+        assert_eq!(
+            allow_hint_text(entry, 80),
+            " Add to leak_allow in config.toml: \"/tests/fixtures/creds.txt\""
+        );
+        assert_eq!(
+            allow_hint_text(entry, 44),
+            " leak_allow: \"/tests/fixtures/creds.txt\""
+        );
+        let narrow = allow_hint_text(entry, 16);
+        assert!(width(&narrow) <= 16, "{narrow}");
+        assert!(narrow.ends_with("creds.txt\""), "{narrow}");
+    }
 }

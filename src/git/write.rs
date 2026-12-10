@@ -122,6 +122,11 @@ impl CliBackend {
     ) -> Result<WriteOutcome, WriteError> {
         let git = |args: &[&str]| self.run_write(args, None, timeout, cancel);
         match op {
+            WriteOp::MarkFixture { leak } => match crate::fixtures::append(&self.repo.root, leak) {
+                Ok(true) => done("marked as test fixture".into()),
+                Ok(false) => done("already marked".into()),
+                Err(msg) => Err(failure(msg, "")),
+            },
             WriteOp::Stage { path } => {
                 git(&["add", "--", path])?;
                 done(format!("staged {path}"))

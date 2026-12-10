@@ -633,6 +633,7 @@ dependencies = [
  "ratatui",
  "regex",
  "serde",
+ "sha2",
  "signal-hook",
  "tempfile",
  "terminal-colorsaurus",

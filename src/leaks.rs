@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::{Regex, RegexSet};
+use sha2::{Digest, Sha256};
 
 /// A line holding either marker is never reported.
 const ALLOW_MARKERS: [&str; 2] = ["gitst:allow", "gitleaks:allow"];
@@ -103,6 +104,10 @@ pub struct Hit {
     pub line: u32,
     /// Masked.
     pub snippet: String,
+    /// SHA-256 of the matched text, as lowercase hex. `None` for a private
+    /// key, whose match is only the header every key of its type shares:
+    /// such a finding is marked by its path.
+    pub fingerprint: Option<String>,
 }
 
 /// Content rules over `(line number, text)` pairs: at most one hit per rule
@@ -128,6 +133,7 @@ pub fn scan_lines<'a>(lines: impl IntoIterator<Item = (u32, &'a str)>) -> Vec<Hi
                 label,
                 line,
                 snippet: mask(rule, m.as_str()),
+                fingerprint: (rule != "private-key").then(|| fingerprint(m.as_str())),
             });
         }
     }
@@ -161,6 +167,12 @@ pub fn check_path(path: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The SHA-256 of a matched token, as 64 lowercase hex digits: names a
+/// value without holding it.
+pub fn fingerprint(matched: &str) -> String {
+    format!("{:x}", Sha256::digest(matched.as_bytes()))
+}
+
 /// The first and last four characters with `•` between, at most
 /// `MASK_MAX` long; a short match keeps only its first four. A private-key
 /// header is not secret and is kept whole.
@@ -182,6 +194,30 @@ pub fn mask(rule: &str, matched: &str) -> String {
 /// Whether `pattern` is a valid `leak_allow` entry (gitignore syntax).
 pub fn valid_allow_pattern(pattern: &str) -> bool {
     GitignoreBuilder::new("").add_line(None, pattern).is_ok()
+}
+
+/// A `leak_allow` entry, as a quoted TOML string, that covers exactly the
+/// repo-relative `path`: anchored with `/`, and with the characters that
+/// are special in `.gitignore` syntax put in a class of their own, which
+/// works whether or not backslash escapes do (they don't on Windows).
+pub fn allow_entry(path: &str) -> String {
+    // Trailing spaces are dropped unless quoted.
+    let body = path.trim_end_matches(' ');
+    let mut pattern = String::from("/");
+    for c in body.chars() {
+        match c {
+            '*' | '?' | '[' | '{' | '}' | '\\' => {
+                pattern.push('[');
+                pattern.push(c);
+                pattern.push(']');
+            }
+            _ => pattern.push(c),
+        }
+    }
+    for _ in body.len()..path.len() {
+        pattern.push_str("[ ]");
+    }
+    toml::Value::String(pattern).to_string()
 }
 
 /// `leak_allow` as a matcher rooted at the repository. Invalid patterns are
@@ -297,6 +333,37 @@ mod tests {
     }
 
     #[test]
+    fn fingerprints_hash_the_match_not_the_line() {
+        let a = &scan_lines([(1, format!("key = {}", aws()).as_str())])[0];
+        let b = &scan_lines([(9, format!("{} # other text", aws()).as_str())])[0];
+        assert_eq!(a.fingerprint, b.fingerprint);
+        let fp = a.fingerprint.clone().unwrap();
+        assert_eq!(fp, fingerprint(&aws()));
+        assert_eq!(fp.len(), 64);
+        assert!(fp.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert!(!fp.contains(&aws()));
+    }
+
+    #[test]
+    fn private_key_headers_get_no_fingerprint() {
+        // The rule matches only the header, which every key of a type
+        // shares: a hash of it would name them all.
+        let header = format!("-----BEGIN RSA {}-----", "PRIVATE KEY");
+        let hit = &scan_lines([(1, header.as_str())])[0];
+        assert_eq!(hit.rule, "private-key");
+        assert_eq!(hit.fingerprint, None);
+        assert!(scan_lines([(1, aws().as_str())])[0].fingerprint.is_some());
+    }
+
+    #[test]
+    fn fingerprint_is_sha256_hex() {
+        assert_eq!(
+            fingerprint("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
     fn allow_markers_skip_the_line() {
         assert!(rules(&format!("{} # gitst:allow", aws())).is_empty());
         assert!(rules(&format!("{} // gitleaks:allow", aws())).is_empty());
@@ -355,6 +422,34 @@ mod tests {
         assert_eq!(rule("infra/terraform.tfstate"), Some("terraform-state"));
         assert_eq!(rule("terraform.tfstate.backup"), Some("terraform-state"));
         assert_eq!(rule("untracked_dir/"), None);
+    }
+
+    #[test]
+    fn allow_entry_matches_only_that_file() {
+        assert_eq!(
+            allow_entry("tests/fixtures/creds.txt"),
+            "\"/tests/fixtures/creds.txt\""
+        );
+        let root = Path::new("/repo");
+        for path in [
+            "a/#x", "a/!x", "a/*x", "a/?x", "a/[x]", "a/ x", "a/x ", "a/x\\y", "#top", "!top",
+            "a/{x,y}", "a/x{", "a/}x",
+        ] {
+            let entry = allow_entry(path);
+            let table: toml::Table = toml::from_str(&format!("k = {entry}")).unwrap();
+            let pattern = table["k"].as_str().unwrap().to_string();
+            assert!(valid_allow_pattern(&pattern), "{path}: {pattern}");
+            let allow = allow_matcher(root, std::slice::from_ref(&pattern));
+            assert!(is_allowed(&allow, path), "{path}: {pattern}");
+            for sibling in ["a/xx", "a/x", "b/x", "top"] {
+                if sibling != path {
+                    assert!(
+                        !is_allowed(&allow, sibling),
+                        "{path} via {pattern} hit {sibling}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
