@@ -702,9 +702,9 @@ impl App {
         if self.write.prompt.is_some() {
             return self.prompt_key(k);
         }
-        // A key closes the menu. `Esc` does only that; any other key then
-        // does what it always does.
-        if self.close_menu() && k.code == KeyCode::Esc {
+        // A key closes the menu. `Esc`, and `W`, which opened it, do only
+        // that; any other key then does what it always does.
+        if self.close_menu() && matches!(k.code, KeyCode::Esc | KeyCode::Char('W')) {
             return Vec::new();
         }
         if self.help {

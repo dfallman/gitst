@@ -165,14 +165,15 @@ Off by default. Turn it on with `gitst -w` (or `--write`), or `write = true` in 
 | `P` | anywhere | push, or review first when something needs a look |
 | `U` | anywhere | pull, fast-forward only |
 | `S` | anywhere | stash, including untracked files |
+| `W` | anywhere | open or close the `Write ▾` menu |
 | `p` / `o` / `D` | a stash, or its view | pop / apply / drop |
 | `!` | anywhere | open the last failed action's output |
 | `Tab` | commit prompt | amend the last commit |
 | `Ctrl-E` | commit prompt | write the message in your editor |
 
-With the mouse, the header offers `Push · Write ▾`, so write mode fits in a
-narrow pane. `Push` is dimmed when there is nothing to push. `Write ▾` opens a
-menu with `Stage all`, `Commit`, `Pull`, and `Stash`, each with the key that
+The header offers `Push · Write ▾`, so write mode fits in a narrow pane.
+`Push` is dimmed when there is nothing to push. `Write ▾`, clicked or opened
+with `W`, opens a menu with `Stage all`, `Commit`, `Pull`, and `Stash`, each with the key that
 does the same. `Stage all` reads `Unstage all` when everything is staged, and
 appears on the dashboard only. `Commit` reads `Amend` when the tree is clean.
 An item that cannot run is dimmed, and clicking it says why. When the pane is

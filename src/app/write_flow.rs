@@ -231,6 +231,7 @@ impl App {
         }
         let action = match k.code {
             KeyCode::Char('!') => return Some(self.perform(Action::ShowOutput)),
+            KeyCode::Char('W') => return Some(self.perform(Action::WriteMenu)),
             KeyCode::Char('C') => WriteAction::Commit,
             KeyCode::Char('P') => WriteAction::Push,
             KeyCode::Char('U') => WriteAction::Pull,
@@ -1281,10 +1282,11 @@ mod tests {
             output: "y".into(),
         });
         select_row(&mut a, SectionId::Changes, Target::File("a.rs".into()));
-        for c in ['a', 'A', 'C', 'P', 'U', 'S', '!'] {
+        for c in ['a', 'A', 'C', 'P', 'U', 'S', '!', 'W'] {
             assert!(a.handle(ch(c)).is_empty(), "{c}");
             assert!(a.write.prompt.is_none(), "{c}");
         }
+        assert!(!a.write.menu, "no menu in read-only");
         select_row(&mut a, SectionId::Stashes, Target::Stash(0));
         for c in ['p', 'o', 'D'] {
             assert!(a.handle(ch(c)).is_empty(), "{c}");
@@ -2414,6 +2416,37 @@ mod tests {
         assert!(a.write.prompt.is_none());
         assert_eq!(a.write.result.as_ref().unwrap().0, "nothing to stash");
     }
+    #[test]
+    fn w_opens_and_closes_the_write_menu() {
+        let mut a = wapp(snap());
+        assert!(a.handle(ch('W')).is_empty());
+        assert!(a.write.menu);
+        assert!(a.handle(ch('W')).is_empty());
+        assert!(!a.write.menu, "W again closes it");
+        a.handle(ch('W'));
+        a.handle(key(KeyCode::Esc));
+        assert!(!a.write.menu, "Esc closes it");
+        // An item's key closes the menu and does what the item does.
+        a.handle(ch('W'));
+        assert!(a.handle(ch('C')).is_empty());
+        assert!(!a.write.menu);
+        assert_eq!(input(&a), Some(("", false)));
+        let mut a = wapp(snap());
+        a.handle(ch('W'));
+        assert_eq!(sent(&a.handle(ch('P'))), Some(&WriteOp::PreparePush));
+        assert!(!a.write.menu);
+        // In a detail view too, where `w` wraps lines.
+        let mut a = wapp(snap());
+        a.perform(Action::Open(Target::Commit("c1".into())));
+        a.handle(ch('W'));
+        assert!(a.write.menu);
+        let wrap = a.wrap;
+        a.handle(ch('W'));
+        a.handle(ch('w'));
+        assert_eq!(a.wrap, !wrap, "w still wraps");
+        assert!(!a.write.menu);
+    }
+
     #[test]
     fn modifier_keys_do_not_write() {
         let with =

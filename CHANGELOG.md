@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `W` opens the `Write ▾` menu in write mode, and closes it again. The
+  menu lists each item's key, and that key runs it.
+
 ## 0.2.2 (2026-12-10)
 
 ### Added
