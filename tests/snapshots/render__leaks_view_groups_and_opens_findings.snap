@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 1156
 expression: out
 ---
  ‹ back  3 possible secrets            ↻ 2m 
@@ -22,4 +21,4 @@ expression: out
                                             
                                             
                                             
- esc back  w wrap  q quit
+ esc back  t allow  w wrap  q quit

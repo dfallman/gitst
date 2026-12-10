@@ -128,6 +128,9 @@ pub enum Action {
     WriteMenu,
     /// Opens the last failed write action's output.
     ShowOutput,
+    /// `t` in the possible-secrets view: marks the finding as a test
+    /// fixture, or outside write mode shows its `leak_allow` entry.
+    Fixture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -630,6 +633,7 @@ impl App {
                 Vec::new()
             }
             Action::ShowOutput => self.show_output(),
+            Action::Fixture => self.fixture_key(),
         }
     }
 
@@ -823,9 +827,34 @@ impl App {
 
     /// `t` in the possible-secrets view: outside write mode, the
     /// `leak_allow` entry that hides the selected finding's path.
+    /// With nothing selected, `t` acts on the only finding, or, when there
+    /// are several, selects the first so the next `t` knows which one.
     fn fixture_key(&mut self) -> Vec<Cmd> {
-        let Some(leak) = self.selected_leak() else {
-            return Vec::new();
+        let nothing_selected = self
+            .stack
+            .last()
+            .is_some_and(|v| v.target == Target::Leaks && v.selected.is_none());
+        let only = || {
+            let snap = self.snap.as_ref()?;
+            match snap.leaks.as_slice() {
+                [l] => Some(l.clone()),
+                _ => None,
+            }
+        };
+        let leak = match self.selected_leak() {
+            Some(l) => l,
+            None if nothing_selected => match only() {
+                Some(l) => l,
+                None => {
+                    let first = self.detail_targets.iter().position(Option::is_some);
+                    if let (Some(row), Some(view)) = (first, self.stack.last_mut()) {
+                        view.selected = Some(row);
+                        self.redraw = true;
+                    }
+                    return Vec::new();
+                }
+            },
+            None => return Vec::new(),
         };
         if !self.write.enabled {
             self.hint = Some(crate::leaks::allow_entry(&leak.path));
@@ -837,7 +866,7 @@ impl App {
 
     fn detail_key(&mut self, code: KeyCode) -> Vec<Cmd> {
         if code == KeyCode::Char('t') {
-            return self.fixture_key();
+            return self.perform(Action::Fixture);
         }
         let selectable: Vec<usize> = (0..self.detail_targets.len())
             .filter(|i| self.detail_targets[*i].is_some())
@@ -1653,13 +1682,33 @@ mod tests {
     }
 
     #[test]
-    fn t_with_nothing_selected_does_nothing() {
+    fn t_with_nothing_selected_and_several_findings_selects_the_first() {
+        let mut a = app();
+        with_leak(&mut a);
+        let mut snap = (**a.snap.as_ref().unwrap()).clone();
+        let mut second = snap.leaks[0].clone();
+        second.path = "b.env".into();
+        snap.leaks.push(second);
+        a.snap = Some(Arc::new(snap));
+        a.handle(ch('s'));
+        leak_rows(&mut a);
+        a.detail_targets.push(Some(Target::File("b.env".into())));
+        assert!(a.handle(ch('t')).is_empty());
+        assert_eq!(a.hint, None, "which one is not yet clear");
+        assert_eq!(a.stack.last().unwrap().selected, Some(6));
+        a.handle(ch('t'));
+        assert_eq!(a.hint.as_deref(), Some("\"/.env\""));
+    }
+
+    #[test]
+    fn t_with_nothing_selected_acts_on_the_only_finding() {
         let mut a = app();
         with_leak(&mut a);
         a.handle(ch('s'));
         leak_rows(&mut a);
-        assert!(a.handle(ch('t')).is_empty());
-        assert_eq!(a.hint, None);
+        assert_eq!(a.stack.last().unwrap().selected, None);
+        a.handle(ch('t'));
+        assert_eq!(a.hint.as_deref(), Some("\"/.env\""));
     }
 
     #[test]

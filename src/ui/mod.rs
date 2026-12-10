@@ -664,6 +664,16 @@ fn hint_bar(f: &mut Frame, app: &mut App, theme: &Theme, r: Rect) {
     if !app.clearable.is_empty() {
         items.insert(2, ("c", "clear", Action::Clear(app.clearable.clone())));
     }
+    let leaks_view = app.stack.last().is_some_and(|v| v.target == Target::Leaks)
+        && app.snap.as_ref().is_some_and(|s| !s.leaks.is_empty());
+    if leaks_view {
+        let label = if app.write.enabled {
+            "fixture"
+        } else {
+            "allow"
+        };
+        items.insert(1, ("t", label, Action::Fixture));
+    }
     let key_style = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let mut spans = Vec::new();
     let mut x = 0usize;

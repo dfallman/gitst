@@ -1171,6 +1171,24 @@ fn leaks_view_groups_and_opens_findings() {
 }
 
 #[test]
+fn leaks_view_footer_offers_t_and_a_click_runs_it() {
+    let mut app = new_app(leaky());
+    let dash = draw(&mut app, 44, 20);
+    assert!(!dash.lines().last().unwrap().contains(" t "), "{dash}");
+    app.handle(key('s'));
+    let out = draw(&mut app, 44, 20);
+    let footer = out.lines().last().unwrap();
+    let x = footer.find("t allow").expect(footer) as u16;
+    // Nothing selected and several findings: the click selects the first.
+    app.handle(click(x, 19));
+    assert!(app.stack.last().unwrap().selected.is_some());
+    assert_eq!(app.hint, None);
+    draw(&mut app, 44, 20);
+    app.handle(click(x, 19));
+    assert!(app.hint.is_some(), "the second click shows the entry");
+}
+
+#[test]
 fn leaks_view_after_a_push_and_once_clean() {
     let mut s = leaky();
     let oid = s.commits[0].oid.clone();

@@ -549,20 +549,29 @@ fn leak_lines(app: &App, theme: &Theme, w: usize) -> Vec<DetailLine> {
     for text in advice {
         out.push((Line::from(Span::styled(*text, style)), None));
     }
-    let false_alarm = if app.write.enabled {
-        [
-            " Test fixture? t marks it.",
+    // The `t` key stands out from the dimmed advice around it.
+    let (before, after, next) = if app.write.enabled {
+        (
+            " Test fixture? ",
+            " marks it.",
             " Or add gitst:allow to the line.",
-        ]
+        )
     } else {
-        [
-            " False alarm? t shows the leak_allow",
+        (
+            " False alarm? ",
+            " shows the leak_allow",
             " entry, or add gitst:allow.",
-        ]
+        )
     };
-    for text in false_alarm {
-        out.push((Line::from(Span::styled(text, theme.dim)), None));
-    }
+    out.push((
+        Line::from(vec![
+            Span::styled(before, theme.dim),
+            Span::raw("t"),
+            Span::styled(after, theme.dim),
+        ]),
+        None,
+    ));
+    out.push((Line::from(Span::styled(next, theme.dim)), None));
     let leaks = sorted_leaks(snap);
     let row_w = w.saturating_sub(2);
     let mut group = String::new();
