@@ -431,10 +431,15 @@ mod tests {
             "\"/tests/fixtures/creds.txt\""
         );
         let root = Path::new("/repo");
-        for path in [
-            "a/#x", "a/!x", "a/*x", "a/?x", "a/[x]", "a/ x", "a/x ", "a/x\\y", "#top", "!top",
-            "a/{x,y}", "a/x{", "a/}x",
-        ] {
+        let mut paths = vec![
+            "a/#x", "a/!x", "a/*x", "a/?x", "a/[x]", "a/ x", "a/x ", "#top", "!top", "a/{x,y}",
+            "a/x{", "a/}x",
+        ];
+        // On Windows `\` separates folders, so no file name holds one.
+        if cfg!(not(windows)) {
+            paths.push("a/x\\y");
+        }
+        for path in paths {
             let entry = allow_entry(path);
             let table: toml::Table = toml::from_str(&format!("k = {entry}")).unwrap();
             let pattern = table["k"].as_str().unwrap().to_string();
