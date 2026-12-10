@@ -169,12 +169,12 @@ fn run(
         numstat_max_files: cfg.numstat_max_files,
         commits: COMMITS,
     };
-    // Watching config.toml, to apply `leak_scan` and `leak_allow` when
-    // they change.
+    // Watching config.toml, and through it the file it links to, to apply
+    // `leak_scan` and `leak_allow` when they change.
     let mut leak_keys = (cfg.leak_scan, cfg.leak_allow.clone());
     let _cfg_watch = cfg_path.and_then(|p| {
         let tx = ui_tx.clone();
-        watch::spawn_dir(p.parent()?, move || tx.send(UiMsg::ConfigChanged).is_ok()).ok()
+        watch::spawn_file(p, move || tx.send(UiMsg::ConfigChanged).is_ok()).ok()
     });
     let worker = worker::spawn(
         backend.clone(),

@@ -610,6 +610,82 @@ pub fn spawn_dir(
     })
 }
 
+/// The directories whose changes can change what `path` reads: the one
+/// holding it, and the one holding each link it goes through and the file
+/// it resolves to, with linked directories, such as `~/.config/gitst`
+/// itself, resolved. A config file kept in a dotfiles folder and linked
+/// into place changes only there.
+fn link_dirs(path: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    // Each directory once, however a link spells it (`mid/../dots`).
+    let mut push = |d: Option<&Path>| {
+        let Some(d) = d.filter(|d| !d.as_os_str().is_empty()) else {
+            return;
+        };
+        let d = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    };
+    let mut cur = path.to_path_buf();
+    // The kernel's own limit on links in a row; a loop ends here too.
+    for _ in 0..40 {
+        push(cur.parent());
+        let Ok(target) = std::fs::read_link(&cur) else {
+            break;
+        };
+        cur = match cur.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+    }
+    dirs
+}
+
+/// Watches the file at `path`, followed through symlinks, and calls `wake`
+/// once per burst of changes, until it returns false. A link pointed
+/// elsewhere is followed from the next burst on. Fails only when no
+/// directory could be watched.
+pub fn spawn_file(
+    path: &Path,
+    wake: impl Fn() -> bool + Send + 'static,
+) -> notify::Result<WatchHandle> {
+    let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
+    let mut w = watcher(tx)?;
+    let mut watched = Vec::new();
+    let mut err = None;
+    for d in link_dirs(path) {
+        match w.watch(&d, RecursiveMode::NonRecursive) {
+            Ok(()) => watched.push(d),
+            Err(e) => err = Some(e),
+        }
+    }
+    if watched.is_empty() {
+        return Err(err.unwrap_or_else(notify::Error::path_not_found));
+    }
+    let shared = Arc::new(Mutex::new(w));
+    // Weak, so that dropping the handle stops the watcher and this thread.
+    let weak = Arc::downgrade(&shared);
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            while rx.recv_timeout(DEBOUNCE).is_ok() {}
+            if let Some(w) = weak.upgrade() {
+                let mut w = w.lock().unwrap_or_else(PoisonError::into_inner);
+                for d in link_dirs(&path) {
+                    if !watched.contains(&d) && w.watch(&d, RecursiveMode::NonRecursive).is_ok() {
+                        watched.push(d);
+                    }
+                }
+            }
+            if !wake() {
+                return;
+            }
+        }
+    });
+    Ok(WatchHandle { _watcher: shared })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,6 +723,64 @@ mod tests {
         dirs.sort();
         let want: Vec<PathBuf> = ["", "src", "src/deep"].iter().map(PathBuf::from).collect();
         assert_eq!(dirs, want);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_dirs_follow_each_link_to_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        for dir in ["home", "mid", "dots"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("dots/config.toml"), "").unwrap();
+        // Relative and absolute links, one after another.
+        std::os::unix::fs::symlink("../dots/config.toml", root.join("mid/c.toml")).unwrap();
+        std::os::unix::fs::symlink(root.join("mid/c.toml"), root.join("home/config.toml")).unwrap();
+        assert_eq!(
+            link_dirs(&root.join("home/config.toml")),
+            vec![root.join("home"), root.join("mid"), root.join("dots")]
+        );
+        // A plain file, or one not there: its own directory.
+        assert_eq!(
+            link_dirs(&root.join("dots/config.toml")),
+            vec![root.join("dots")]
+        );
+        assert_eq!(
+            link_dirs(&root.join("home/none.toml")),
+            vec![root.join("home")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_watch_sees_edits_through_a_link_and_follows_a_relink() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        for dir in ["home", "dots", "other"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        let link = root.join("home/config.toml");
+        std::fs::write(root.join("dots/config.toml"), "a").unwrap();
+        std::fs::write(root.join("other/config.toml"), "a").unwrap();
+        std::os::unix::fs::symlink(root.join("dots/config.toml"), &link).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = spawn_file(&link, move || tx.send(()).is_ok()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let wake = |what: &str| {
+            assert!(
+                rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "no wake for {what}"
+            );
+            while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
+        };
+        std::fs::write(root.join("dots/config.toml"), "b").unwrap();
+        wake("an edit to the link's target");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(root.join("other/config.toml"), &link).unwrap();
+        wake("the link pointed elsewhere");
+        std::fs::write(root.join("other/config.toml"), "b").unwrap();
+        wake("an edit to the new target");
     }
 
     #[test]

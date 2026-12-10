@@ -108,6 +108,9 @@ sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  # aws-a
 path:tests/fixtures/id_ed25519  # ssh-private-key
 ```
 
+`#` starts a comment. In a path, Gitst writes `#` as `\#` and `\` as `\\`, and a
+space at either end as `\ `.
+
 What it does not see: files over 1 MiB and binary files are not read. An edit to
 a file that is already tracked is checked by what it adds, not by its name, so a
 new value in a tracked `.env` is caught only if it has a recognisable prefix.
@@ -265,8 +268,9 @@ write = false                       # allow commit, push, pull, stash, and stagi
 ```
 
 Gitst reads `leak_scan` and `leak_allow` again whenever the config file
-changes, so a pasted `leak_allow` entry applies without a restart. That needs
-the file to exist when Gitst starts. The other keys apply at startup.
+changes, so a pasted `leak_allow` entry applies without a restart. A config
+file that is a symlink, into a dotfiles folder for example, is followed to the
+file it points to. That needs the file to exist when Gitst starts. The other keys apply at startup.
 
 Section names for `collapsed` are `changes`, `activity`, `commits`, `branches`,
 and `stashes`. Unknown keys, unknown section names, and invalid values are named

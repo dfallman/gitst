@@ -13,7 +13,8 @@
 - Outside write mode, `t` writes nothing and shows the `leak_allow` entry
   for the finding's file, to paste into `config.toml`.
 - `leak_scan` and `leak_allow` reload when `config.toml` changes, so a new
-  `leak_allow` entry applies without a restart.
+  `leak_allow` entry applies without a restart. A `config.toml` that is a
+  symlink is followed to its target.
 
 ## 0.2.1 (2026-11-23)
 

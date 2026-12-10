@@ -26,17 +26,17 @@ impl Fixtures {
     pub fn parse(text: &str) -> Fixtures {
         let mut f = Fixtures::default();
         for raw in text.lines() {
-            let entry = raw.split('#').next().unwrap_or("").trim();
-            if let Some(h) = entry.strip_prefix("sha256:") {
-                let h = h.trim().to_ascii_lowercase();
+            let chars = unescape(raw);
+            let entry = trim(&chars);
+            if let Some(h) = value_after(entry, "sha256:") {
+                let h = h.to_ascii_lowercase();
                 if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
                     f.hashes.insert(h);
                 }
-            } else if let Some(p) = entry.strip_prefix("path:") {
-                let p = p.trim();
-                if !p.is_empty() {
-                    f.paths.insert(p.to_string());
-                }
+            } else if let Some(p) = value_after(entry, "path:")
+                && !p.is_empty()
+            {
+                f.paths.insert(p);
             }
         }
         f
@@ -70,11 +70,62 @@ impl Fixtures {
     }
 }
 
-/// The entry that marks `leak`.
+/// A line's characters up to its comment, each with whether a backslash
+/// escaped it. A backslash keeps the character after it: `\#` is a `#` in
+/// a path, not a comment, `\\` a backslash, and `\ ` a space that trimming
+/// keeps, at either end of a path.
+fn unescape(raw: &str) -> Vec<(char, bool)> {
+    let mut out = Vec::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '#' => break,
+            '\\' => out.push(chars.next().map_or(('\\', false), |n| (n, true))),
+            c => out.push((c, false)),
+        }
+    }
+    out
+}
+
+/// `cs` without the whitespace at either end that no backslash escaped.
+fn trim(cs: &[(char, bool)]) -> &[(char, bool)] {
+    let loose = |&(c, escaped): &(char, bool)| !escaped && c.is_whitespace();
+    let start = cs.iter().position(|x| !loose(x)).unwrap_or(cs.len());
+    let end = cs.iter().rposition(|x| !loose(x)).map_or(start, |i| i + 1);
+    &cs[start..end]
+}
+
+/// What follows `prefix` in `cs`, trimmed.
+fn value_after(cs: &[(char, bool)], prefix: &str) -> Option<String> {
+    let n = prefix.chars().count();
+    let head = cs.get(..n)?;
+    head.iter()
+        .map(|&(c, _)| c)
+        .eq(prefix.chars())
+        .then(|| trim(&cs[n..]).iter().map(|&(c, _)| c).collect())
+}
+
+/// `path` as `unescape` reads it back: `\` and `#` escaped, and so is
+/// whitespace at either end, which the reader would otherwise trim.
+fn escape(path: &str) -> String {
+    let lead = path.len() - path.trim_start().len();
+    let tail = path.trim_end().len();
+    let mut out = String::with_capacity(path.len());
+    for (i, c) in path.char_indices() {
+        let edge = i < lead || i >= tail;
+        if c == '\\' || c == '#' || (edge && c.is_whitespace()) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The entry that marks `leak`, as written in the file.
 pub fn entry(leak: &Leak) -> String {
     match &leak.fingerprint {
         Some(fp) => format!("sha256:{fp}"),
-        None => format!("path:{}", leak.path),
+        None => format!("path:{}", escape(&leak.path)),
     }
 }
 
@@ -111,14 +162,12 @@ pub fn append(root: &Path, leak: &Leak) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{FILE}: {e}")),
     };
-    let want = entry(leak);
     let mut add = String::new();
     match &existing {
         Some(text) => {
-            let present = text
-                .lines()
-                .any(|l| l.split('#').next().unwrap_or("").trim() == want);
-            if present {
+            // Read as `read` would, so that whatever already hides the
+            // finding counts, however it is spelled.
+            if Fixtures::parse(text).hides(leak) {
                 return Ok(false);
             }
             if !text.is_empty() && !text.ends_with('\n') {
@@ -280,6 +329,60 @@ mod tests {
             Err("path has a control character, not written".to_string())
         );
         assert!(!d.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn paths_with_hashes_backslashes_and_edge_spaces_round_trip() {
+        let paths = [
+            "tests/#1/id_rsa",
+            "a #b",
+            "a#",
+            "#start",
+            r"back\slash",
+            r"ends\",
+            r"\#",
+            " lead",
+            "trail ",
+            "  both\u{a0}",
+            "in side",
+        ];
+        for p in paths {
+            let leak = named(p);
+            let f = Fixtures::parse(&format!("{}\n", line(&leak)));
+            assert!(f.hides(&leak), "{p:?} from {:?}", line(&leak));
+            assert_eq!(f.paths.len(), 1, "{p:?}");
+        }
+        assert_eq!(entry(&named("t/#1 x")), r"path:t/\#1 x");
+        assert_eq!(entry(&named(" a ")), r"path:\ a\ ");
+    }
+
+    #[test]
+    fn append_finds_a_marked_path_with_a_hash() {
+        let d = tempfile::tempdir().unwrap();
+        let leak = named("tests/#1/id_rsa");
+        assert_eq!(append(d.path(), &leak), Ok(true));
+        assert!(Fixtures::read(d.path()).hides(&leak));
+        assert_eq!(append(d.path(), &leak), Ok(false));
+    }
+
+    #[test]
+    fn append_counts_an_entry_however_it_is_spelled() {
+        let d = tempfile::tempdir().unwrap();
+        let fp = hex('a');
+        std::fs::write(
+            d.path().join(FILE),
+            format!("  SHA256:{}\n", fp.to_uppercase()),
+        )
+        .unwrap();
+        // Prefixes are case-sensitive: that line marks nothing.
+        assert_eq!(append(d.path(), &content("f", &fp)), Ok(true));
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join(FILE),
+            format!("  sha256:  {}#x\n", fp.to_uppercase()),
+        )
+        .unwrap();
+        assert_eq!(append(d.path(), &content("f", &fp)), Ok(false));
     }
 
     #[test]

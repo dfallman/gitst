@@ -288,7 +288,7 @@ pub struct App {
     pub error: Option<String>,
     pub config_warning: Option<String>,
     /// The `leak_allow` entry `t` gives outside write mode, shown in the
-    /// prompt row until the next key.
+    /// prompt row until the next key or click.
     pub hint: Option<String>,
     /// Warnings cleared from view, by key. A key is dropped once its
     /// warning is gone, so the warning shows again if it comes back.
@@ -924,6 +924,9 @@ impl App {
 
     fn mouse(&mut self, m: MouseEvent) -> Vec<Cmd> {
         let (x, y) = (m.column, m.row);
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            self.hint = None;
+        }
         if matches!(m.kind, MouseEventKind::Down(_)) && self.write.prompt.is_some() {
             // A click on the prompt row is its own; elsewhere it cancels,
             // but for the header's `‹ back` above the push confirm's view,
@@ -1613,6 +1616,24 @@ mod tests {
         assert_eq!(a.hint.as_deref(), Some("\"/.env\""));
         a.handle(ch('k'));
         assert_eq!(a.hint, None, "the next key clears it");
+    }
+
+    #[test]
+    fn a_click_clears_the_allow_entry_but_a_pointer_move_does_not() {
+        let mut a = app();
+        with_leak(&mut a);
+        a.handle(ch('s'));
+        leak_rows(&mut a);
+        a.handle(ch('j'));
+        a.handle(ch('t'));
+        a.handle(mouse(MouseEventKind::Moved, 3, 3));
+        assert!(a.hint.is_some(), "a pointer move keeps it");
+        a.handle(click(0, 0));
+        assert_eq!(a.hint, None, "a click clears it");
+        a.handle(ch('t'));
+        assert!(a.hint.is_some());
+        a.handle(mouse(MouseEventKind::Down(MouseButton::Right), 0, 0));
+        assert_eq!(a.hint, None, "so does a right click");
     }
 
     #[test]
